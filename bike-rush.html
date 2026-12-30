@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="hi-Latn">
+<head>
+<meta charset="utf-8">
+<title>Bike Rush</title>
+<meta name="claude:search" content="A bike racing arcade game on a pseudo-3D sunset highway. Hold the left or right side or use arrow keys to steer and dodge traffic. Includes synthesized engine sound, music and best score.">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#1b1035}
+canvas{display:block;width:100%;height:100%;touch-action:none;user-select:none}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="Bike Rush racing game"></canvas>
+<script>
+var c=document.getElementById('c'),x=c.getContext('2d',{alpha:false});
+var W,H,HZ,state='start',speed=0,bikeX=0,dist=0,curve=0,target=0,curveT=0,cars=[],trees=[],spawn=1,best=0,last=0,overAt=0,touches={},keys={};
+try{best=+localStorage.getItem('bikerush-best')||0}catch(e){}
+
+/* ---------- Sound: sab kuch code se banta hai, koi file nahi ---------- */
+var AC,master,eng,eng2,engGain,muted=false,note=0,nextNote=0;
+function initAudio(){
+  if(AC){AC.resume();return}
+  var A=window.AudioContext||window.webkitAudioContext;if(!A)return;
+  AC=new A();master=AC.createGain();master.gain.value=muted?0:0.6;master.connect(AC.destination);
+  var f=AC.createBiquadFilter();f.type='lowpass';f.frequency.value=600;
+  engGain=AC.createGain();engGain.gain.value=0;f.connect(engGain);engGain.connect(master);
+  eng=AC.createOscillator();eng.type='sawtooth';eng.connect(f);eng.start();
+  eng2=AC.createOscillator();eng2.type='square';eng2.connect(f);eng2.start();
+  AC.resume();
+}
+function tone(freq,at,len,type,vol){
+  var o=AC.createOscillator(),g=AC.createGain();o.type=type;o.frequency.value=freq;
+  g.gain.setValueAtTime(vol,at);g.gain.exponentialRampToValueAtTime(0.001,at+len);
+  o.connect(g);g.connect(master);o.start(at);o.stop(at+len);
+}
+function sound(){
+  if(!AC)return;
+  var on=state==='play',t=AC.currentTime,gear=(speed%60)/60,base=45+speed*0.35+gear*40;
+  eng.frequency.setTargetAtTime(base,t,0.05);
+  eng2.frequency.setTargetAtTime(base*0.5,t,0.05);
+  engGain.gain.setTargetAtTime(on?0.16:0,t,0.1);
+  if(!on){nextNote=0;return}
+  if(nextNote<t)nextNote=t;
+  var bass=[110,110,147,110,131,131,165,147],lead=[440,523,659,523,587,659,784,659];
+  while(nextNote<t+0.2){
+    tone(bass[(note>>1)%8],nextNote,0.14,'triangle',0.22);
+    if(note%2===0)tone(lead[(note>>2)%8],nextNote,0.1,'square',0.05);
+    note++;nextNote+=0.16;
+  }
+}
+function crashSound(){
+  if(!AC)return;
+  var n=AC.sampleRate*0.6,b=AC.createBuffer(1,n,AC.sampleRate),d=b.getChannelData(0);
+  for(var i=0;i<n;i++)d[i]=(Math.random()*2-1)*Math.pow(1-i/n,2);
+  var s=AC.createBufferSource();s.buffer=b;s.connect(master);s.start();
+}
+
+/* ---------- Game ---------- */
+function resize(){
+  var k=Math.min(1,420/innerWidth);
+  W=c.width=Math.round(innerWidth*k);H=c.height=Math.round(innerHeight*k);
+  HZ=Math.round(H*0.36);
+}
+function bikeS(){return (H*0.9-HZ)/(H-HZ)}
+function roadHalf(){return Math.min(W*0.75,H*0.55)}
+function proj(z,u){
+  var s=1/z,far=1-Math.min(s,1);
+  return {x:W/2+curve*far*far*W*0.9+(u-bikeX*s0(s))*roadHalf()*s,y:HZ+(H-HZ)*s,s:s};
+}
+function s0(){return 1}
+function start(){
+  state='play';speed=40;bikeX=0;dist=0;cars=[];trees=[];spawn=1;curve=target=0;curveT=3;last=0;
+  for(var z=2;z<20;z+=1.5)trees.push({z:z,u:(Math.random()<0.5?-1:1)*(1.35+Math.random()*0.6)});
+}
+function crash(){
+  state='over';overAt=Date.now();crashSound();
+  if(navigator.vibrate)navigator.vibrate(200);
+  var m=Math.floor(dist);
+  if(m>best){best=m;try{localStorage.setItem('bikerush-best',best)}catch(e){}}
+}
+function steer(){
+  var l=keys.ArrowLeft,r=keys.ArrowRight;
+  for(var id in touches){if(touches[id]<0.5)l=true;else r=true}
+  return {d:(r?1:0)-(l?1:0),brake:(l&&r)||keys.ArrowDown};
+}
+function update(dt){
+  var st=steer(),max=Math.min(200,120+dist/40);
+  speed+=(st.brake?-110:speed<max?30:-20)*dt;
+  if(Math.abs(bikeX)>0.95&&speed>70)speed-=120*dt;
+  speed=Math.max(30,speed);
+  curveT-=dt;
+  if(curveT<=0){target=Math.random()<0.35?0:(Math.random()*2-1)*0.8;curveT=3+Math.random()*3}
+  curve+=(target-curve)*Math.min(1,dt);
+  bikeX+=(st.d*1.5-curve*speed/350)*dt;
+  bikeX=Math.max(-1.25,Math.min(1.25,bikeX));
+  dist+=speed*dt*0.28;
+  var v=speed/22,zb=1/bikeS(),i,o;
+  spawn-=dt;
+  if(spawn<=0){
+    var lane=[-0.62,0,0.62][Math.floor(Math.random()*3)];
+    cars.push({z:18,u:lane,own:v*0.35,col:['#f04438','#2e90fa','#fdb022','#f4f3ff','#12b76a'][Math.floor(Math.random()*5)],done:false});
+    spawn=Math.max(0.55,1.4-dist/3000);
+  }
+  for(i=cars.length-1;i>=0;i--){
+    o=cars[i];o.z-=(v-o.own)*dt;
+    if(!o.done&&o.z<=zb){
+      o.done=true;
+      if(Math.abs(o.u-bikeX)<0.29){o.z=zb+0.05;crash();return}
+      if(AC)tone(880,AC.currentTime,0.08,'sine',0.12);
+    }
+    if(o.z<0.75)cars.splice(i,1);
+  }
+  for(i=0;i<trees.length;i++){o=trees[i];o.z-=v*dt;if(o.z<0.7){o.z+=19;o.u=(Math.random()<0.5?-1:1)*(1.35+Math.random()*0.6)}}
+}
+
+/* ---------- Drawing ---------- */
+function poly(color,pts){
+  x.fillStyle=color;x.beginPath();x.moveTo(pts[0],pts[1]);
+  for(var i=2;i<pts.length;i+=2)x.lineTo(pts[i],pts[i+1]);
+  x.fill();
+}
+function circle(color,cx,cy,r){x.fillStyle=color;x.beginPath();x.arc(cx,cy,r,0,7);x.fill()}
+var sky;
+function scenery(){
+  var g=x.createLinearGradient(0,0,0,HZ);
+  g.addColorStop(0,'#1b1035');g.addColorStop(0.6,'#7a2e74');g.addColorStop(1,'#ff9a5c');
+  x.fillStyle=g;x.fillRect(0,0,W,HZ+1);
+  circle('#ffd27a',W*0.68-curve*30,HZ-H*0.05,H*0.055);
+  var shift=-curve*50;
+  for(var i=-1;i<6;i++){
+    var bx=i*W/4+shift;
+    poly('#4a2262',[bx-W*0.2,HZ,bx,HZ-H*(0.07+((i*7+9)%3)*0.025),bx+W*0.2,HZ]);
+  }
+}
+function road(){
+  var rh=roadHalf(),step=3;
+  for(var y=HZ;y<H;y+=step){
+    var s=(y+step-HZ)/(H-HZ),z=1/s,band=Math.floor((z+dist/6.3)*1.6)%2;
+    var far=1-Math.min(s,1),mid=W/2+curve*far*far*W*0.9-bikeX*rh*s,half=rh*s;
+    x.fillStyle=band?'#1f7a4d':'#238a57';x.fillRect(0,y,W,step);
+    x.fillStyle=band?'#fff':'#f04438';x.fillRect(mid-half*1.12,y,half*2.24,step);
+    x.fillStyle=band?'#3b3b47':'#41414e';x.fillRect(mid-half,y,half*2,step);
+    if(band){x.fillStyle='#f2f4f7';x.fillRect(mid-half*0.33,y,Math.max(1,half*0.025),step);x.fillRect(mid+half*0.31,y,Math.max(1,half*0.025),step)}
+  }
+}
+function tree(o){
+  var p=proj(o.z,o.u),k=roadHalf()*p.s;
+  x.fillStyle='#5b3a29';x.fillRect(p.x-k*0.04,p.y-k*0.3,k*0.08,k*0.3);
+  poly('#0f5132',[p.x-k*0.24,p.y-k*0.22,p.x,p.y-k*0.75,p.x+k*0.24,p.y-k*0.22]);
+  poly('#146c43',[p.x-k*0.18,p.y-k*0.45,p.x,p.y-k*0.9,p.x+k*0.18,p.y-k*0.45]);
+}
+function car(o){
+  var p=proj(o.z,o.u),w=roadHalf()*p.s*0.42,h=w*0.75,l=p.x-w/2,y=p.y;
+  x.fillStyle='rgba(0,0,0,.35)';x.fillRect(l-w*0.04,y-h*0.08,w*1.08,h*0.12);
+  x.fillStyle='#101014';x.fillRect(l+w*0.04,y-h*0.2,w*0.18,h*0.2);x.fillRect(l+w*0.78,y-h*0.2,w*0.18,h*0.2);
+  x.fillStyle=o.col;x.fillRect(l,y-h*0.6,w,h*0.45);
+  poly(o.col,[l+w*0.1,y-h*0.58,l+w*0.22,y-h,l+w*0.78,y-h,l+w*0.9,y-h*0.58]);
+  poly('#1d2939',[l+w*0.18,y-h*0.62,l+w*0.27,y-h*0.92,l+w*0.73,y-h*0.92,l+w*0.82,y-h*0.62]);
+  x.fillStyle='#ff3b30';x.fillRect(l+w*0.06,y-h*0.48,w*0.18,h*0.12);x.fillRect(l+w*0.76,y-h*0.48,w*0.18,h*0.12);
+}
+function bike(){
+  var u=roadHalf()*bikeS()*0.01,lean=state==='play'?steer().d*0.22:0;
+  x.save();x.translate(W/2,H*0.9);x.rotate(lean);
+  x.fillStyle='rgba(0,0,0,.35)';x.fillRect(-u*9,-u*2,u*18,u*4);
+  x.fillStyle='#0c0c10';x.fillRect(-u*4,-u*14,u*8,u*14);
+  poly('#e31b54',[-u*8,-u*13,-u*5,-u*24,u*5,-u*24,u*8,-u*13]);
+  x.fillStyle='#ffd27a';x.fillRect(-u*3,-u*17,u*6,u*2.5);
+  poly('#1d2939',[-u*7,-u*20,-u*11,-u*10,-u*7,-u*9,-u*3,-u*20]);
+  poly('#1d2939',[u*7,-u*20,u*11,-u*10,u*7,-u*9,u*3,-u*20]);
+  poly('#2e90fa',[-u*6,-u*22,-u*9,-u*36,u*9,-u*36,u*6,-u*22]);
+  x.fillStyle='#fff';x.fillRect(-u*1.5,-u*35,u*3,u*12);
+  x.fillStyle='#98a2b3';x.fillRect(-u*14,-u*30,u*28,u*2);
+  circle('#f4f3ff',0,-u*42,u*7);
+  x.fillStyle='#1d2939';x.fillRect(-u*5,-u*43,u*10,u*3);
+  x.restore();
+}
+function text(s,y,size,color){
+  x.font='bold '+size+'px sans-serif';x.textAlign='center';
+  x.fillStyle='rgba(0,0,0,.5)';x.fillText(s,W/2+2,y+2);
+  x.fillStyle=color||'#fff';x.fillText(s,W/2,y);
+}
+function draw(){
+  scenery();road();
+  var all=trees.map(function(o){return {z:o.z,o:o,f:tree}}).concat(cars.map(function(o){return {z:o.z,o:o,f:car}}));
+  all.sort(function(a,b){return b.z-a.z});
+  var zb=1/bikeS(),i;
+  for(i=0;i<all.length;i++)if(all[i].z>=zb)all[i].f(all[i].o);
+  bike();
+  for(i=0;i<all.length;i++)if(all[i].z<zb)all[i].f(all[i].o);
+  x.font='bold 16px sans-serif';x.fillStyle='#fff';
+  x.textAlign='left';x.fillText(Math.floor(dist)+' m',12,28);x.fillText('Best '+best,12,50);
+  x.textAlign='right';x.fillText(Math.floor(state==='play'?speed:0)+' km/h',W-12,28);
+  x.fillText(muted?'Sound OFF':'Sound ON',W-12,56);
+  if(state==='start'){text('BIKE RUSH',H*0.24,40,'#ffd27a');text('Tap karke race shuru karo',H*0.45,18);text('Left / right side dabakar modo',H*0.45+28,15);text('Dono side = brake',H*0.45+50,15)}
+  if(state==='over'){text('CRASH!',H*0.3,40,'#ff6b5e');text(Math.floor(dist)+' m chale',H*0.3+38,20);text('Dobara ke liye tap karo',H*0.3+68,17)}
+}
+function frame(t){
+  var dt=last?Math.min((t-last)/1000,0.05):0;last=t;
+  if(state==='play')update(dt);
+  sound();draw();
+  requestAnimationFrame(frame);
+}
+c.addEventListener('pointerdown',function(e){
+  initAudio();
+  if(e.clientX>innerWidth*0.65&&e.clientY*H/innerHeight<72){muted=!muted;if(master)master.gain.value=muted?0:0.6;return}
+  if(state==='play'){touches[e.pointerId]=e.clientX/innerWidth}
+  else if(state==='start'||Date.now()-overAt>700)start();
+});
+function lift(e){delete touches[e.pointerId]}
+addEventListener('pointerup',lift);addEventListener('pointercancel',lift);
+addEventListener('contextmenu',function(e){e.preventDefault()});
+addEventListener('keydown',function(e){
+  keys[e.key]=true;
+  if((e.key===' '||e.key==='Enter')&&state!=='play'){initAudio();start()}
+});
+addEventListener('keyup',function(e){keys[e.key]=false});
+document.addEventListener('visibilitychange',function(){
+  touches={};keys={};last=0;
+  if(AC)document.hidden?AC.suspend():AC.resume();
+});
+addEventListener('resize',resize);
+resize();requestAnimationFrame(frame);
+</script>
+</body>
+</html>
